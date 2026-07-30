@@ -1,0 +1,8 @@
+node_modules/
+package-lock.json
+__tests__/
+__gen__/
+__generated__/
+*.log
+.DS_Store
+.env
