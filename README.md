@@ -102,15 +102,59 @@ Pre-commit hook (`.husky/pre-commit` or `.git/hooks/pre-commit`):
 npx rn-test-forge diff --staged --out __tests__ && git add __tests__
 ```
 
+## Edit-preserving regeneration
+
+Running `forge --out` a second time **merges** instead of overwriting, so the tool is safe to run repeatedly (which is what makes the `diff` pre-commit hook usable). Every generated test carries a hidden marker — `// @forge <id> sig:<hash>` — recording what the scaffold looked like when generated. On regeneration each block is classified:
+
+- **untouched scaffold** (hash still matches) → refreshed to reflect current code
+- **human-edited** (you filled in a `// TODO` or changed an assertion) → preserved verbatim; if the underlying feature also changed, it's flagged `⚠ review` rather than silently left stale
+- **new feature** → a new test is added
+- **feature removed** → the orphaned test is kept and flagged (or dropped with `--prune`)
+- **hand-written test** (no marker) → always preserved
+
+The result is idempotent: regenerate as many times as you like and the file is stable — filled-in assertions survive, new tests appear, nothing you wrote is lost. Signatures ignore whitespace/formatting (so Prettier won't trip them) but catch real token changes.
+
+```bash
+rn-test-forge src/screens/CartScreen.tsx --out __tests__          # merge on re-run
+rn-test-forge src/screens/CartScreen.tsx --out __tests__ --prune  # also drop removed-feature tests
+```
+
+## Framework & library awareness
+
+Real screens don't render in isolation — they call `useNavigation`, `useSelector`, `useQuery`, `useContext`. A naive `render()` throws on mount. The tool detects these dependencies (by hook name **and** import source, so `useQuery` from react-query vs Apollo are told apart) and generates the mocks and providers needed to mount:
+
+- **React Navigation** → mocks `useNavigation`/`useRoute`; route params become a `mockRouteParams` object; `navigation.goBack()`/`navigate()` calls get a `navigates …` assertion test.
+- **Redux** → mocks `react-redux` so `useSelector(sel)` runs against a `mockState` you shape (no store wiring).
+- **React Query / TanStack** → wraps in a real `QueryClientProvider` (retry off).
+- **Apollo** → wraps in `MockedProvider`. **SWR** → `SWRConfig`. **Context** → `<X.Provider>`. **Zustand** → flagged for store seeding.
+
+Everything composes into one `renderWithProviders()` helper that the generated tests call instead of `render()`. Components with no such dependencies get a plain `render()` — no ceremony added where it isn't needed. Each assumption (empty `mockState`, empty context value, live query fn) is surfaced as a `// NOTE:` at the top of the file so you know exactly what to fill in.
+
+## AI assertion filling (`--ai`)
+
+With `--ai` (and `ANTHROPIC_API_KEY` set), the tool goes beyond scaffolding: it sends the component source plus each `// TODO` scaffold to Claude and splices back concrete assertions — asserting rendered text, mock calls with arguments, navigation destinations, state changes — using the mocks already in scope (`mockNavigate`, `mockDispatch`, `mockState`, the callback `jest.fn()`s). It never adds imports or touches the provider setup.
+
+Three properties make it safe:
+- **Only TODO blocks are sent** — completed scaffolds (render, etc.) are left alone, saving tokens.
+- **Signatures reflect the scaffold, not the fill** — so an AI-filled test is treated as "edited" by the merger and **preserved** on later runs. The model fills once; it never rewrites assertions you've reviewed. (A plain regen keeps AI fills; even a second `--ai` run only fills *new* TODOs.)
+- **Every returned body is validated** — it must parse as exactly one `test()` call or it falls back to the scaffold. No API key, network error, or malformed JSON can break generation; it silently degrades to TODO scaffolds.
+
+```bash
+export ANTHROPIC_API_KEY=sk-...
+rn-test-forge src/screens/OrderScreen.tsx --out __tests__ --ai
+```
+
 ## Roadmap
 
 - ~~Locator gap report + `--fix`~~ ✓ shipped (`gaps`)
 - ~~MCP server wrapper~~ ✓ shipped (`rn-test-forge-mcp`)
 - ~~Feature-aware field values~~ ✓ shipped (`field-values.js`)
 - ~~Coverage diff~~ ✓ shipped (`diff`)
+- ~~Edit-preserving regeneration~~ ✓ shipped (merge on re-run + `--prune`)
+- ~~Framework/library awareness~~ ✓ shipped (`providers.js` — nav, redux, react-query, apollo, swr, context)
+- ~~LLM assertion filling~~ ✓ shipped (`--ai` fills TODOs; edit-preserving, validated, graceful)
 - **Detox generator** alongside Maestro (`e2e-detox.js` slot already reserved).
-- **Navigation awareness** — detect `navigation.navigate(...)` to plan cross-screen flows.
-- **Snapshot + a11y audit** pass using RNTL's `toBeAccessible` helpers.
+- **Testability score** — report components that are hard to test (side effects in render, no testIDs, deep conditionals).
 
 ## Layout
 
@@ -122,8 +166,10 @@ src/planner/test-plan.js   rules -> TestPlan        (the brain)
 src/locators/gap.js        missing-testID detector + offset-based --fix
 src/diff/git-diff.js       parse git diff into changed line ranges
 src/diff/affected.js       intersect ranges with AST spans -> affected tests
-src/generators/            plan -> files (unit-jest, e2e-maestro, field-values)
-src/llm/augment.js         optional Claude pass
+src/merge/merge-tests.js   edit-preserving regeneration (marker + signature merge)
+src/generators/            plan -> files (unit-jest, e2e-maestro, field-values, providers)
+src/llm/augment.js         optional Claude pass (adds edge-case intents)
+src/llm/fill-assertions.js  optional Claude pass (fills TODO assertions)
 src/mcp/tools.js           transport-agnostic tool fns (unit-testable)
 src/mcp/server.mjs         MCP stdio wiring
 examples/                  LoginScreen, SettingsForm + features/ (6 varied)

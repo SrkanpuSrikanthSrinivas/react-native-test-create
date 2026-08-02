@@ -19,12 +19,13 @@ function analyze(code, filename = 'Component.tsx') {
   const ast = parseSource(code);
   const components = [];
   const propTypes = collectPropInterfaces(ast);
+  const importMap = collectImports(ast); // identifier -> source module
 
   traverse(ast, {
     // function Foo() {}  and  export function Foo() {}
     FunctionDeclaration(path) {
       if (isComponentName(path.node.id?.name)) {
-        components.push(buildModel(path, path.node.id.name, propTypes, filename));
+        components.push(buildModel(path, path.node.id.name, propTypes, filename, importMap));
       }
     },
     // const Foo = () => {}  /  const Foo = function(){}
@@ -37,7 +38,7 @@ function analyze(code, filename = 'Component.tsx') {
         (t.isArrowFunctionExpression(init) || t.isFunctionExpression(init))
       ) {
         const fnPath = path.get('init');
-        components.push(buildModel(fnPath, name, propTypes, filename));
+        components.push(buildModel(fnPath, name, propTypes, filename, importMap));
       }
     },
   });
@@ -47,6 +48,20 @@ function analyze(code, filename = 'Component.tsx') {
 
 function isComponentName(name) {
   return typeof name === 'string' && /^[A-Z]/.test(name);
+}
+
+/** Map each imported identifier to its source module, for hook disambiguation. */
+function collectImports(ast) {
+  const map = {}; // localName -> source
+  traverse(ast, {
+    ImportDeclaration(path) {
+      const source = path.node.source.value;
+      for (const spec of path.node.specifiers) {
+        if (spec.local?.name) map[spec.local.name] = source;
+      }
+    },
+  });
+  return map;
 }
 
 /** Grab TS interfaces / type aliases so we can read prop names + optionality. */
@@ -78,7 +93,7 @@ function readMembers(members) {
     }));
 }
 
-function buildModel(fnPath, name, propTypes, filename) {
+function buildModel(fnPath, name, propTypes, filename, importMap = {}) {
   const model = {
     name,
     filename,
@@ -94,13 +109,78 @@ function buildModel(fnPath, name, propTypes, filename) {
     async: false,
     validation: false,
     imports: new Set(),
+    deps: {           // external framework/library usage -> providers/mocks needed
+      navigation: false, usesRoute: false, routeParams: [], navMethods: new Set(),
+      redux: false, zustand: false, reactQuery: false, reactQuerySource: '@tanstack/react-query', apollo: false, swr: false,
+      contexts: [],
+    },
   };
 
   extractProps(fnPath, propTypes, model);
   extractHooksAndHandlers(fnPath, model);
   extractJSX(fnPath, model);
+  detectDeps(fnPath, model, importMap);
   model.imports = Array.from(model.imports);
+  model.deps.navMethods = Array.from(model.deps.navMethods);
   return model;
+}
+
+/**
+ * Detect external libraries the component depends on, so generated tests can
+ * supply the providers/mocks needed to mount without throwing. Uses both the
+ * hook name and its import source (so useQuery from react-query vs @apollo/client
+ * are told apart).
+ */
+function detectDeps(fnPath, model, importMap) {
+  const d = model.deps;
+  const from = (name) => importMap[name] || '';
+
+  fnPath.traverse({
+    CallExpression(p) {
+      const callee = p.node.callee;
+      const cname = t.isIdentifier(callee) ? callee.name : null;
+      if (!cname) return;
+      const src = from(cname);
+
+      if (cname === 'useNavigation' || /@react-navigation/.test(src)) d.navigation = true;
+      if (cname === 'useRoute') { d.navigation = true; d.usesRoute = true; }
+      if (cname === 'useSelector' || cname === 'useDispatch' || src === 'react-redux') d.redux = true;
+      if (cname === 'useContext') {
+        const arg = p.node.arguments[0];
+        if (t.isIdentifier(arg) && !d.contexts.some((c) => c.name === arg.name)) {
+          d.contexts.push({ name: arg.name, source: from(arg.name) || null });
+        }
+      }
+      if (cname === 'useSWR' || src === 'swr') d.swr = true;
+
+      if (['useQuery', 'useMutation', 'useInfiniteQuery'].includes(cname)) {
+        if (/@apollo\/client/.test(src)) d.apollo = true;
+        else { d.reactQuery = true; d.reactQuerySource = src || '@tanstack/react-query'; }
+      }
+      // Zustand: a hook imported from 'zustand' or a use*Store hook.
+      if (src === 'zustand' || /^use[A-Z].*Store$/.test(cname)) d.zustand = true;
+    },
+    // navigation.navigate(...) / navigation.goBack() and route.params.X
+    MemberExpression(p) {
+      const obj = p.node.object;
+      const prop = p.node.property?.name;
+      if (t.isIdentifier(obj) && obj.name === 'navigation' && prop) {
+        d.navigation = true;
+        d.navMethods.add(prop);
+      }
+      if (t.isIdentifier(obj) && obj.name === 'route' && prop === 'params') {
+        d.usesRoute = true;
+      }
+      // route.params.someId
+      if (
+        t.isMemberExpression(obj) &&
+        t.isIdentifier(obj.object) && obj.object.name === 'route' &&
+        obj.property?.name === 'params' && prop
+      ) {
+        if (!d.routeParams.includes(prop)) d.routeParams.push(prop);
+      }
+    },
+  });
 }
 
 /** Read destructured props off the component's first parameter + TS type. */

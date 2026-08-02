@@ -8,6 +8,7 @@ const { analyze } = require('../src/analyzer/extract');
 const { planTests } = require('../src/planner/test-plan');
 const { changedFiles, changedLines, isRepo } = require('../src/diff/git-diff');
 const { tagAffected } = require('../src/diff/affected');
+const { mergeTestFile } = require('../src/merge/merge-tests');
 
 program
   .name('rn-test-forge')
@@ -22,6 +23,7 @@ program
   .option('--ai', 'use Claude to augment the plan with edge cases (needs ANTHROPIC_API_KEY)')
   .option('--model <name>', 'model for --ai', 'claude-sonnet-4-6')
   .option('--json', 'print the raw plan as JSON')
+  .option('--prune', 'when merging, drop tests whose feature no longer exists')
   .action(async (target, opts) => {
     const files = collectFiles(target);
     if (!files.length) return fail('No .tsx/.jsx component files found at ' + target);
@@ -29,7 +31,7 @@ program
       for (const r of await forge(file, opts)) {
         if (opts.json) { console.log(JSON.stringify(r.plan, null, 2)); continue; }
         printPlan(file, r);
-        if (opts.out) writeArtifacts(file, r, opts.out);
+        if (opts.out) writeArtifacts(file, r, opts.out, opts);
       }
     }
   });
@@ -143,7 +145,8 @@ function printPlan(file, r) {
     `async=${model.async} · validation=${model.validation}` + (augmented ? ' · \x1b[36mAI\x1b[0m' : '')
   );
   const c = plan.counts;
-  console.log(`  plan: ${plan.intents.length} tests (unit ${c.unit||0} · component ${c.component||0} · e2e ${c.e2e||0})`);
+  console.log(`  plan: ${plan.intents.length} tests (unit ${c.unit||0} · component ${c.component||0} · e2e ${c.e2e||0})` +
+    (r.filled ? `  \x1b[36m· ${r.filled} AI-filled\x1b[0m` : ''));
   for (const i of plan.intents) {
     const tag = { unit: '\x1b[32munit\x1b[0m', component: '\x1b[33mcomp\x1b[0m', e2e: '\x1b[35me2e \x1b[0m' }[i.tier];
     console.log(`    [${tag}] ${i.title}`);
@@ -156,13 +159,29 @@ function reportGaps(file, gaps) {
     console.log(`  \x1b[33mL${g.line}\x1b[0m  <${g.element}>  →  testID=\x1b[36m"${g.suggestedTestID}"\x1b[0m  \x1b[90m${g.reason}\x1b[0m`);
   }
 }
-function writeArtifacts(file, r, outDir) {
+function writeArtifacts(file, r, outDir, opts = {}) {
   const dir = path.isAbsolute(outDir) ? outDir : path.join(path.dirname(file), outDir);
   fs.mkdirSync(dir, { recursive: true });
   for (const [name, content] of Object.entries(r.artifacts)) {
     if (content == null) continue;
-    fs.writeFileSync(path.join(dir, name), content);
-    console.log(`  \x1b[90mwrote ${path.join(outDir, name)}\x1b[0m`);
+    const target = path.join(dir, name);
+
+    // Test files merge (preserve human edits); other artifacts overwrite.
+    if (name.endsWith('.test.tsx') && fs.existsSync(target)) {
+      const existing = fs.readFileSync(target, 'utf8');
+      const { source, summary } = mergeTestFile(existing, r.model, r.plan, { prune: opts.prune, fresh: r.fresh });
+      fs.writeFileSync(target, source);
+      const bits = [];
+      if (summary.added) bits.push(`+${summary.added} new`);
+      if (summary.refreshed) bits.push(`${summary.refreshed} refreshed`);
+      if (summary.preserved) bits.push(`\x1b[36m${summary.preserved} preserved\x1b[0m`);
+      if (summary.flagged) bits.push(`\x1b[33m${summary.flagged} flagged\x1b[0m`);
+      if (summary.stale) bits.push(`${summary.stale} stale`);
+      console.log(`  \x1b[90mmerged ${path.join(outDir, name)}\x1b[0m  (${bits.join(' · ') || 'no change'})`);
+    } else {
+      fs.writeFileSync(target, content);
+      console.log(`  \x1b[90mwrote ${path.join(outDir, name)}\x1b[0m`);
+    }
   }
 }
 

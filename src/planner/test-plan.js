@@ -110,7 +110,19 @@ function planTests(model) {
     });
   }
 
-  // R9 — A happy-path E2E flow if the component is interactive (locators + a callback).
+  // R9 — Navigation: assert nav method fires on the triggering interaction.
+  const navMethods = model.deps?.navMethods || [];
+  if (model.deps?.navigation && navMethods.length) {
+    add({
+      id: 'navigation',
+      tier: 'component',
+      title: `navigates (${navMethods.join(', ')}) on the expected interaction`,
+      rationale: `Screen calls navigation.${navMethods.join('/')} — assert it fires from the right control.`,
+      targets: model.interactions.map((i) => i.target),
+    });
+  }
+
+  // R10 — A happy-path E2E flow if the component is interactive (locators + a callback).
   if (model.interactions.length && callbacks.length) {
     add({
       id: 'e2e-happy-path',
