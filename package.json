@@ -32,6 +32,26 @@
     "zod": "^3.23.0"
   },
   "scripts": {
-    "mcp": "node src/mcp/server.mjs"
+    "mcp": "node src/mcp/server.mjs",
+    "smoke": "node bin/cli.js examples/LoginScreen.tsx && node bin/cli.js gaps examples/SettingsForm.tsx || true",
+    "prepublishOnly": "node bin/cli.js examples/LoginScreen.tsx >/dev/null"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "examples/",
+    "README.md",
+    "LICENSE"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/<your-username>/rn-test-forge.git"
+  },
+  "homepage": "https://github.com/<your-username>/rn-test-forge#readme",
+  "bugs": {
+    "url": "https://github.com/<your-username>/rn-test-forge/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
