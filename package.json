@@ -1,6 +1,6 @@
 {
   "name": "rn-test-forge",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Analyze React Native components and forge unit + functional test cases with locators",
   "bin": {
     "rn-test-forge": "bin/cli.js",
@@ -45,11 +45,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/<your-username>/rn-test-forge.git"
+    "url": "git+https://github.com/SrkanpuSrikanthSrinivas/rn-test-forge.git"
   },
-  "homepage": "https://github.com/<your-username>/rn-test-forge#readme",
+  "homepage": "https://github.com/SrkanpuSrikanthSrinivas/rn-test-forge#readme",
   "bugs": {
-    "url": "https://github.com/<your-username>/rn-test-forge/issues"
+    "url": "https://github.com/SrkanpuSrikanthSrinivas/rn-test-forge/issues"
   },
   "publishConfig": {
     "access": "public"
