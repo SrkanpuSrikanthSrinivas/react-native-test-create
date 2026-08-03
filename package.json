@@ -1,6 +1,6 @@
 {
   "name": "rn-test-forge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Analyze React Native components and forge unit + functional test cases with locators",
   "bin": {
     "rn-test-forge": "bin/cli.js",
